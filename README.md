@@ -1,5 +1,12 @@
 # MeghKoshaAI - manual FOCUS workspaces
 
+> **Branch `feature/api-only-reader-ingestion` (design stage).** This branch
+> replaces manual FOCUS uploads with API-only ingestion through a Reader service
+> principal, stored in the private PostgreSQL server. Start with the
+> [API-only feasibility and architecture](docs/api-only-feasibility.md). The rest
+> of this README still describes the manual FOCUS baseline until implementation
+> lands.
+
 Branch: `feature/manual-focus-service-principal`, based on the private PostgreSQL
 feature branch. The [implementation plan and status](.azure/deployment-plan.md)
 record the requirements, architecture, tasks and verification results.
