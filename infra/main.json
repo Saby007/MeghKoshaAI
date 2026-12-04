@@ -6,7 +6,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.43.8.12551",
-      "templateHash": "16588178559316390626"
+      "templateHash": "11790592889430589914"
     }
   },
   "definitions": {
@@ -1373,7 +1373,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.43.8.12551",
-              "templateHash": "4679606889523591682"
+              "templateHash": "15449573624640392849"
             }
           },
           "parameters": {
@@ -1684,11 +1684,12 @@
                 "count": "[length(variables('storageServices'))]"
               },
               "type": "Microsoft.Network/privateDnsZones/virtualNetworkLinks",
-              "apiVersion": "2020-06-01",
+              "apiVersion": "2024-06-01",
               "name": "[format('{0}/{1}', format('privatelink.{0}.{1}', variables('storageServices')[copyIndex()], environment().suffixes.storage), format('link-{0}', parameters('resourceToken')))]",
               "location": "global",
               "properties": {
                 "registrationEnabled": false,
+                "resolutionPolicy": "NxDomainRedirect",
                 "virtualNetwork": {
                   "id": "[parameters('networkId')]"
                 }

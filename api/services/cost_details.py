@@ -230,12 +230,15 @@ class CostDetailsClient:
     async def resource_count(self, subscription_id: str) -> int:
         response = await self._send(
             "POST", f"{MANAGEMENT}/providers/Microsoft.ResourceGraph/resources?api-version=2021-03-01",
-            json={"subscriptions": [subscription_id], "query": "resources | summarize count()"},
+            json={"subscriptions": [subscription_id], "query": "resources | summarize count()",
+                  "options": {"resultFormat": "table"}},
         )
         self._raise_for(response, "the inventory probe")
         data = response.json().get("data", {})
-        rows = data.get("rows", []) if isinstance(data, dict) else data
-        return int(rows[0][0]) if rows else 0
+        if isinstance(data, dict):
+            rows = data.get("rows", [])
+            return int(rows[0][0]) if rows else 0
+        return int(next(iter(data[0].values()))) if data else 0
 
     async def subscription(self, subscription_id: str) -> dict:
         response = await self._send("GET", f"{MANAGEMENT}/subscriptions/{subscription_id}?api-version=2022-12-01")

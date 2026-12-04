@@ -176,12 +176,16 @@ resource privateZones 'Microsoft.Network/privateDnsZones@2020-06-01' = [for serv
   tags: tags
 }]
 
-resource zoneLinks 'Microsoft.Network/privateDnsZones/virtualNetworkLinks@2020-06-01' = [for (service, serviceIndex) in storageServices: {
+resource zoneLinks 'Microsoft.Network/privateDnsZones/virtualNetworkLinks@2024-06-01' = [for (service, serviceIndex) in storageServices: {
   parent: privateZones[serviceIndex]
   name: 'link-${resourceToken}'
   location: 'global'
   properties: {
     registrationEnabled: false
+    // Defensive: Microsoft's cost-report download hosts are public storage accounts. If one of them CNAMEs into this
+    // privatelink zone, a private-only zone would answer NXDOMAIN; the fallback resolves it publicly instead.
+    // (The host seen in testing resolved without it.)
+    resolutionPolicy: 'NxDomainRedirect'
     virtualNetwork: { id: networkId }
   }
 }]

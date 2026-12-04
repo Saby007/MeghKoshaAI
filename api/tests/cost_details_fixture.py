@@ -107,7 +107,9 @@ class FakeAzure:
             return httpx.Response(200, json={"properties": {"columns": [
                 {"name": "Cost"}, {"name": "UsageDate"}, {"name": "Currency"}], "rows": rows}})
         if path.endswith("/providers/Microsoft.ResourceGraph/resources"):
-            return httpx.Response(200, json={"data": {"rows": [[1234]]}})
+            if json.loads(request.content).get("options", {}).get("resultFormat") == "table":
+                return httpx.Response(200, json={"data": {"columns": [{"name": "count_"}], "rows": [[1234]]}})
+            return httpx.Response(200, json={"data": [{"count_": 1234}]})  # Azure's default objectArray shape
         if path.startswith("/subscriptions/") and request.method == "GET":
             return httpx.Response(200, json={"subscriptionId": SUB, "displayName": "Synthetic subscription"})
         return httpx.Response(404, json={"error": {"code": "NotFound", "message": path}})

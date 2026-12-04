@@ -157,3 +157,14 @@ def test_query_denial_is_not_retried_and_inventory_count_is_read():
     with pytest.raises(CostDetailsError) as raised:
         asyncio.run(run())
     assert raised.value.code == "forbidden" and "cost visibility" in str(raised.value)
+
+
+def test_inventory_count_accepts_both_resource_graph_result_shapes():
+    def handler(request):
+        return httpx.Response(200, json={"data": [{"count_": 7}]})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+            return await CostDetailsClient(token, http, sleep=no_wait).resource_count(SUB)
+
+    assert asyncio.run(run()) == 7

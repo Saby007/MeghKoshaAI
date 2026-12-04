@@ -574,16 +574,28 @@ async def run_job(job) -> None:
         try:
             await runner.execute()
         except _RunFailure as failure:
-            logger.warning("Cost load %s failed (%s)", row["run_id"], failure.code)
-            await db.execute(
-                "UPDATE assessments.sync_runs SET status='failed',error_code=$2,error_message=$3,completed_at=now(),"
-                "updated_at=now(),api_calls=$4,throttled=$5 WHERE run_id=$1 AND status<>'cancelled'",
-                row["run_id"], failure.code, str(failure)[:1000], runner.stats.calls, runner.stats.throttled)
-            await assessment_store.fail(job["job_id"], job["lease_token"], str(failure), retryable=False, code=failure.code)
+            await _fail_run(db, job, row, runner, failure)
+            return
+        except (KeyError, IndexError, TypeError, ValueError, AttributeError, httpx.HTTPError) as unexpected:
+            # A response shape or value we did not anticipate: show a useful message instead of a bare exception text.
+            logger.exception("Cost load %s hit an unexpected response", row["run_id"])
+            await _fail_run(db, job, row, runner, _RunFailure(
+                "unexpected_response",
+                f"Azure returned something the load did not expect ({type(unexpected).__name__}). "
+                "The worker log has the details; select Start again to retry."))
             return
     await db.execute(
         "UPDATE assessments.jobs SET status='succeeded',phase='completed',completed_at=now(),lease_until=NULL "
         "WHERE job_id=$1 AND lease_token=$2 AND status='running'", job["job_id"], job["lease_token"])
+
+
+async def _fail_run(db, job, row, runner: "_Runner", failure: _RunFailure) -> None:
+    logger.warning("Cost load %s failed (%s)", row["run_id"], failure.code)
+    await db.execute(
+        "UPDATE assessments.sync_runs SET status='failed',error_code=$2,error_message=$3,completed_at=now(),"
+        "updated_at=now(),api_calls=$4,throttled=$5 WHERE run_id=$1 AND status<>'cancelled'",
+        row["run_id"], failure.code, str(failure)[:1000], runner.stats.calls, runner.stats.throttled)
+    await assessment_store.fail(job["job_id"], job["lease_token"], str(failure), retryable=False, code=failure.code)
 
 
 # --------------------------------------------------------------- scheduler
