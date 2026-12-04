@@ -52,7 +52,8 @@ class AssessmentSettings:
     detail_points: int
     db_command_seconds: int = 60
     sync_timeout_seconds: int = 28800
-    sync_concurrency: int = 2
+    sync_concurrency: int = 1
+    sync_chunk_rows: int = 1_000_000
     sync_provisional_days: int = 3
     sync_auto_refresh_hours: int = 24
 
@@ -92,7 +93,8 @@ def settings() -> AssessmentSettings:
         detail_points=_integer("ASSESSMENT_DETAIL_POINTS", 5000000, 1, 20000000),
         db_command_seconds=_integer("ASSESSMENT_DB_COMMAND_TIMEOUT_SECONDS", 60, 5, 300),
         sync_timeout_seconds=_integer("SYNC_TIMEOUT_SECONDS", 28800, 600, 86400),
-        sync_concurrency=_integer("SYNC_REPORT_CONCURRENCY", 2, 1, 4),
+        sync_concurrency=_integer("SYNC_REPORT_CONCURRENCY", 1, 1, 4),
+        sync_chunk_rows=_integer("SYNC_CHUNK_TARGET_ROWS", 1_000_000, 1, 5_000_000),
         sync_provisional_days=_integer("SYNC_PROVISIONAL_DAYS", 3, 0, 10),
         sync_auto_refresh_hours=_integer("SYNC_AUTO_REFRESH_HOURS", 24, 0, 720),
     )

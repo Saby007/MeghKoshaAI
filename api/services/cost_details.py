@@ -117,9 +117,12 @@ class CostDetailsClient:
         raise CostDetailsError(code or f"http_{response.status_code}", f"{what} was rejected: {message or response.status_code}")
 
     async def fetch_day(self, subscription_id: str, day: date, directory: Path) -> list[Path]:
-        """Generate, poll and download the amortized Cost Details report for one UTC day."""
+        return await self.fetch_range(subscription_id, day, day, directory)
+
+    async def fetch_range(self, subscription_id: str, start: date, end: date, directory: Path) -> list[Path]:
+        """Generate, poll and download the amortized Cost Details report for ``start``..``end`` (at most one month)."""
         url = f"{MANAGEMENT}/subscriptions/{subscription_id}/providers/Microsoft.CostManagement/generateCostDetailsReport?api-version={COST_API_VERSION}"
-        body = {"metric": "AmortizedCost", "timePeriod": {"start": day.isoformat(), "end": day.isoformat()}}
+        body = {"metric": "AmortizedCost", "timePeriod": {"start": start.isoformat(), "end": end.isoformat()}}
         response = await self._send("POST", url, json=body)
         self._raise_for(response, "the cost report request")
         result = response.json() if response.status_code == 200 and response.content else None
@@ -130,7 +133,7 @@ class CostDetailsClient:
             result = await self._poll(_checked_url(location, hosts=("management.azure.com",)), _retry_after(response, 20.0))
         if result.get("status") == "NoDataFound":
             return []
-        return await self._download(result["manifest"], directory, day)
+        return await self._download(result["manifest"], directory, start)
 
     async def _poll(self, location: str, delay: float) -> dict:
         deadline = time.monotonic() + self._poll_timeout

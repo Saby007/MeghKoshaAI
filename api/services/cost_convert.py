@@ -10,7 +10,7 @@ import gzip
 import hashlib
 import json
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -175,28 +175,35 @@ def _rows(files: list[Path]):
             raise CostDetailsFormatError("The Cost Details file is not valid CSV.") from error
 
 
-def convert_day(sources: list[Path], destination: Path, *, day: date, subscription_id: str) -> ConvertedDay:
-    """Stream one day's Cost Details partitions into a gzip FOCUS CSV and return its totals."""
-    effective_total = billed_total = list_total = Decimal(0)
-    currencies: set[str] = set()
-    rows = 0
-    next_day = day + timedelta(days=1)
-    with gzip.open(destination, "wt", encoding="utf-8", newline="", compresslevel=6) as stream:
-        writer = csv.DictWriter(stream, fieldnames=FOCUS_COLUMNS, lineterminator="\n")
-        writer.writeheader()
+def convert_range(
+    sources: list[Path], path_for: Callable[[date], Path], *, start: date, end: date, subscription_id: str,
+) -> dict[date, ConvertedDay]:
+    """Stream a Cost Details report covering ``start``..``end`` into one gzip FOCUS CSV per day it contains."""
+    totals: dict[date, list] = {}
+    sinks: dict[date, tuple] = {}
+    try:
         for mapping, row in _rows(sources):
             def field(key: str) -> str:
                 column = mapping[key]
                 return (row.get(column) or "").strip() if column else ""
 
-            if charge_day(field("date")) != day:
-                raise CostDetailsFormatError("Cost Details returned charges outside the requested day.")
+            day = charge_day(field("date"))
+            if not start <= day <= end:
+                raise CostDetailsFormatError("Cost Details returned charges outside the requested days.")
+            if day not in sinks:
+                stream = gzip.open(path_for(day), "wt", encoding="utf-8", newline="", compresslevel=6)
+                sink = csv.DictWriter(stream, fieldnames=FOCUS_COLUMNS, lineterminator="\n")
+                sink.writeheader()
+                sinks[day] = (stream, sink)
+                totals[day] = [0, Decimal(0), Decimal(0), Decimal(0), set()]
+            writer = sinks[day][1]
+            next_day = day + timedelta(days=1)
             if field("subscription").lower() != subscription_id:
                 raise CostDetailsFormatError("Cost Details returned a subscription other than the configured target.")
             currency = field("billing_currency")
             if not currency:
                 raise CostDetailsFormatError("A Cost Details row has no billing currency.")
-            currencies.add(currency)
+            totals[day][4].add(currency)
             cost = _decimal(field("cost"), "cost")
             charge_type = field("charge_type").lower()
             model = re.sub(r"[^a-z]", "", field("pricing_model").lower())
@@ -258,15 +265,34 @@ def convert_day(sources: list[Path], destination: Path, *, day: date, subscripti
                 "x_SkuMeterId": field("meter_id"), "x_SkuMeterSubcategory": field("meter_subcategory"),
                 "x_SkuServiceFamily": family,
             })
-            effective_total += cost
-            billed_total += billed
-            list_total += list_cost
-            rows += 1
-    if len(currencies) > 1:
-        raise CostDetailsFormatError("Cost Details returned more than one billing currency for the day.")
-    digest = hashlib.sha256()
-    with destination.open("rb") as stream:
-        for block_bytes in iter(lambda: stream.read(1 << 20), b""):
-            digest.update(block_bytes)
-    return ConvertedDay(destination, rows, effective_total, billed_total, list_total,
-                        next(iter(currencies), ""), destination.stat().st_size, digest.hexdigest())
+            record = totals[day]
+            record[0] += 1
+            record[1] += cost
+            record[2] += billed
+            record[3] += list_cost
+    finally:
+        for stream, _ in sinks.values():
+            stream.close()
+    converted: dict[date, ConvertedDay] = {}
+    for day, (count, effective, billed_sum, listed, currencies) in totals.items():
+        if len(currencies) > 1:
+            raise CostDetailsFormatError("Cost Details returned more than one billing currency for the day.")
+        path = path_for(day)
+        digest = hashlib.sha256()
+        with path.open("rb") as stream:
+            for block_bytes in iter(lambda: stream.read(1 << 20), b""):
+                digest.update(block_bytes)
+        converted[day] = ConvertedDay(path, count, effective, billed_sum, listed, next(iter(currencies), ""),
+                                      path.stat().st_size, digest.hexdigest())
+    return converted
+
+
+def convert_day(sources: list[Path], destination: Path, *, day: date, subscription_id: str) -> ConvertedDay:
+    """One-day convenience wrapper over ``convert_range``."""
+    converted = convert_range(sources, lambda _: destination, start=day, end=day, subscription_id=subscription_id)
+    if day in converted:
+        return converted[day]
+    with gzip.open(destination, "wt", encoding="utf-8", newline="") as stream:
+        csv.DictWriter(stream, fieldnames=FOCUS_COLUMNS, lineterminator="\n").writeheader()
+    return ConvertedDay(destination, 0, Decimal(0), Decimal(0), Decimal(0), "", destination.stat().st_size,
+                        hashlib.sha256(destination.read_bytes()).hexdigest())

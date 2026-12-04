@@ -31,6 +31,8 @@ logger = logging.getLogger(__name__)
 ACTIVE = ("queued", "running", "building")
 HISTORY_MIN, HISTORY_DEFAULT, HISTORY_MAX = 7, 90, 395
 SETTLE_DAYS = 4
+INITIAL_CHUNK_DAYS = 2  # a small first report measures how dense the data is
+MAX_CHUNK_DAYS = 31  # Cost Details serves at most one month per report
 STALE_DAYS = 90
 _LOCK = 74027264
 
@@ -266,6 +268,9 @@ class _Runner:
         self.cancelled = False
         self.errors: dict[date, str] = {}
         self.consecutive_failures = 0
+        self.rows_per_day: float | None = None
+        self.todo: list[date] = []
+        self.retry_chunks: list[list[date]] = []
 
     async def _db(self):
         return await assessment_store.pool(for_read=False)
@@ -330,6 +335,9 @@ class _Runner:
             self.workspace_id, self.subscription, self.start, self.end)}
         todo: list[date] = []
         total = (self.end - self.start).days + 1
+        known = [row["rows"] for row in existing.values() if row["rows"]]
+        if known:
+            self.rows_per_day = float(max(known))
         for offset in range(total):
             day = self.end - timedelta(days=offset)
             row = existing.get(day)
@@ -369,50 +377,99 @@ class _Runner:
             self.workspace_id, self.subscription, day, self.run["run_id"], state, *fields.values(),
         )
 
-    async def load_day(self, day: date, gate: asyncio.Semaphore, work: Path) -> None:
-        async with gate:
-            if self.fatal or self.cancelled or await self._check_cancelled():
-                return
-            db = await self._db()
-            previous = await db.fetchrow(
-                "SELECT blob_path,rows,bytes FROM assessments.sync_days WHERE workspace_id=$1 AND subscription_id=$2 AND charge_date=$3",
-                self.workspace_id, self.subscription, day)
-            await self._record(day, "running", attempts=1)
-            started = time.monotonic()
-            failure: str | None = None
-            for attempt in range(1, 4):
-                try:
-                    with TemporaryDirectory(dir=work) as scratch:
-                        parts = await self.client.fetch_day(self.subscription, day, Path(scratch))
-                        seconds = time.monotonic() - started
-                        if not parts:
-                            await self._record(day, "empty", rows=0, bytes=0, fetched_at=datetime.now(timezone.utc),
-                                               report_seconds=seconds, error=None, blob_path=None)
-                            self._finish(previous, 0, 0)
-                            return
-                        converted = await asyncio.to_thread(
-                            cost_convert.convert_day, parts, Path(scratch) / "focus.csv.gz",
-                            day=day, subscription_id=self.subscription)
-                        blob = await self._store(converted, day)
+    # -- adaptive chunks: a report covers several days when each day is small, one or two days when it is large
+    def _chunk_days(self) -> int:
+        if self.rows_per_day is None:
+            return INITIAL_CHUNK_DAYS
+        return max(1, min(MAX_CHUNK_DAYS, int(settings().sync_chunk_rows // max(1, self.rows_per_day))))
+
+    def _next_chunk(self) -> list[date] | None:
+        """Newest-first run of consecutive days; the size follows the rows per day seen so far."""
+        if self.retry_chunks:
+            return self.retry_chunks.pop(0)
+        if not self.todo:
+            return None
+        size = self._chunk_days()
+        chunk = [self.todo.pop(0)]
+        while self.todo and len(chunk) < size and self.todo[0] == chunk[-1] - timedelta(days=1):
+            chunk.append(self.todo.pop(0))
+        return chunk
+
+    async def _reset(self, days: list[date]) -> None:
+        await (await self._db()).execute(
+            "UPDATE assessments.sync_days SET state=CASE WHEN blob_path IS NULL THEN 'pending' ELSE 'done' END,updated_at=now() "
+            "WHERE workspace_id=$1 AND subscription_id=$2 AND charge_date=ANY($3::date[]) AND run_id=$4 AND state='running'",
+            self.workspace_id, self.subscription, days, self.run["run_id"])
+
+    async def _load_chunk(self, chunk: list[date], work: Path) -> None:
+        if await self._check_cancelled():
+            return
+        start, end = min(chunk), max(chunk)
+        db = await self._db()
+        previous = {row["charge_date"]: row for row in await db.fetch(
+            "SELECT charge_date,blob_path,rows,bytes FROM assessments.sync_days WHERE workspace_id=$1 AND subscription_id=$2 "
+            "AND charge_date=ANY($3::date[])", self.workspace_id, self.subscription, chunk)}
+        await db.execute(
+            "UPDATE assessments.sync_days SET state='running',attempts=attempts+1,updated_at=now() "
+            "WHERE workspace_id=$1 AND subscription_id=$2 AND charge_date=ANY($3::date[]) AND run_id=$4",
+            self.workspace_id, self.subscription, chunk, self.run["run_id"])
+        started = time.monotonic()
+        failure: str | None = None
+        for attempt in range(1, 4):
+            try:
+                with TemporaryDirectory(dir=work) as scratch:
+                    folder = Path(scratch)
+                    parts = await self.client.fetch_range(self.subscription, start, end, folder)
+                    seconds = time.monotonic() - started
+                    converted = {} if not parts else await asyncio.to_thread(
+                        cost_convert.convert_range, parts, lambda day: folder / f"focus-{day}.csv.gz",
+                        start=start, end=end, subscription_id=self.subscription)
+                    stored = {day: await self._store(item, day) for day, item in converted.items() if item.rows}
+                now = datetime.now(timezone.utc)
+                for day in chunk:
+                    item = converted.get(day)
+                    if item is None or not item.rows:
+                        await self._record(day, "empty", rows=0, bytes=0, fetched_at=now, report_seconds=seconds / len(chunk),
+                                           error=None, blob_path=None)
+                        self._finish(previous.get(day), 0, 0)
+                        continue
                     await self._record(
-                        day, "done" if converted.rows else "empty", blob_path=blob if converted.rows else None,
-                        rows=converted.rows, effective_cost=converted.effective_cost, billed_cost=converted.billed_cost,
-                        currency=converted.currency, bytes=converted.size, sha256=converted.sha256,
-                        fetched_at=datetime.now(timezone.utc), report_seconds=seconds, error=None)
-                    self._finish(previous, converted.rows, converted.size)
-                    self.consecutive_failures = 0
+                        day, "done", blob_path=stored[day], rows=item.rows, effective_cost=item.effective_cost,
+                        billed_cost=item.billed_cost, currency=item.currency, bytes=item.size, sha256=item.sha256,
+                        fetched_at=now, report_seconds=seconds / len(chunk), error=None)
+                    self._finish(previous.get(day), item.rows, item.size)
+                loaded = sum(item.rows for item in converted.values())
+                self.rows_per_day = max(self.rows_per_day or 0, loaded / len(chunk))
+                self.consecutive_failures = 0
+                return
+            except CostDetailsError as error:
+                if not error.retryable:
+                    self.fatal = error
+                    await self._reset(chunk)
                     return
-                except CostDetailsError as error:
-                    if not error.retryable:
-                        self.fatal = error
-                        await self._record(day, "failed", error=str(error)[:500])
-                        return
-                    failure = str(error)
-                    await _sleep(min(60, 10 * attempt))
-                except cost_convert.CostDetailsFormatError as error:
-                    failure = str(error)
-                    break
-            await self._fail_day(day, previous, failure or "The day could not be loaded.")
+                failure = str(error)
+                await _sleep(min(60, 10 * attempt))
+            except cost_convert.CostDetailsFormatError as error:
+                failure = str(error)
+                break
+        if len(chunk) > 1:  # isolate the problem by asking for smaller ranges
+            middle = len(chunk) // 2
+            self.retry_chunks.extend([chunk[:middle], chunk[middle:]])
+            await self._reset(chunk)
+            return
+        await self._fail_day(chunk[0], previous.get(chunk[0]), failure or "The day could not be loaded.")
+
+    async def _worker(self, work: Path) -> None:
+        while not (self.fatal or self.cancelled):
+            chunk = self._next_chunk()
+            if chunk is None:
+                return
+            await self._load_chunk(chunk, work)
+            await self._progress()
+            if self.consecutive_failures >= 5 and not self.fatal:
+                self.fatal = CostDetailsError(
+                    "repeated_failures",
+                    "Five days in a row could not be loaded: " + next(reversed(self.errors.values()), "unknown error"))
 
     def _finish(self, previous, rows: int, size: int) -> None:
         had_data = previous is not None and bool(previous["blob_path"])
@@ -434,26 +491,15 @@ class _Runner:
         await self._phase("cost")
         if not todo:
             return
-        gate = asyncio.Semaphore(settings().sync_concurrency)
+        self.todo, self.retry_chunks = list(todo), []
         work = Path(os.environ.get("ASSESSMENT_WORKSPACE") or ".")
-        remaining = {asyncio.create_task(self.load_day(day, gate, work)) for day in todo}
+        workers = [asyncio.create_task(self._worker(work)) for _ in range(settings().sync_concurrency)]
         try:
-            while remaining:
-                finished, remaining = await asyncio.wait(remaining, return_when=asyncio.FIRST_COMPLETED)
-                for task in finished:
-                    if not task.cancelled() and task.exception() is not None:
-                        raise task.exception()
-                await self._progress()
-                if self.consecutive_failures >= 5 and not self.fatal:
-                    self.fatal = CostDetailsError(
-                        "repeated_failures",
-                        "Five days in a row could not be loaded: " + next(reversed(self.errors.values()), "unknown error"))
-                if self.fatal or self.cancelled:
-                    break
+            await asyncio.gather(*workers)
         finally:
-            for task in remaining:
+            for task in workers:
                 task.cancel()
-            await asyncio.gather(*remaining, return_exceptions=True)
+            await asyncio.gather(*workers, return_exceptions=True)
             await self._release_running()
         await self._progress()
 

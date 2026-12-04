@@ -123,3 +123,23 @@ def test_multiple_report_partitions_are_merged_and_gzip_sources_are_read(tmp_pat
     second.write_bytes(gzip.compress(csv_bytes(day_rows(DAY)[1:])))
     result = cost_convert.convert_day([first, second], tmp_path / "out.csv.gz", day=DAY, subscription_id=SUB)
     assert result.rows == 2 and float(result.effective_cost) == pytest.approx(day_total())
+
+
+def test_a_multi_day_report_is_split_into_one_file_per_day_even_when_rows_are_interleaved(tmp_path):
+    days = [date(2026, 3, 5), date(2026, 3, 6), date(2026, 3, 7)]
+    rows = [row for position in range(2) for day in days for row in [day_rows(day)[position]]]  # day order is not guaranteed
+    source = tmp_path / "range.csv"
+    source.write_bytes(csv_bytes(rows))
+    result = cost_convert.convert_range([source], lambda day: tmp_path / f"{day}.csv.gz", start=days[0], end=days[-1], subscription_id=SUB)
+    assert sorted(result) == days
+    for day in days:
+        assert result[day].rows == 2 and float(result[day].effective_cost) == pytest.approx(day_total())
+        with gzip.open(result[day].path, "rt", encoding="utf-8") as stream:
+            assert {row["ChargePeriodStart"] for row in csv.DictReader(stream)} == {f"{day.isoformat()}T00:00:00Z"}
+
+
+def test_days_without_charges_are_absent_from_a_range_result(tmp_path):
+    source = tmp_path / "range.csv"
+    source.write_bytes(csv_bytes(day_rows(date(2026, 3, 5))))
+    result = cost_convert.convert_range([source], lambda day: tmp_path / f"{day}.csv.gz", start=date(2026, 3, 5), end=date(2026, 3, 7), subscription_id=SUB)
+    assert list(result) == [date(2026, 3, 5)]

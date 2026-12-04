@@ -56,6 +56,7 @@ def test_first_load_from_azure_apis_with_visible_status_resume_failures_and_dash
         pytest.fail("Only a dedicated local meghkosha_test database is allowed.")
     monkeypatch.setenv("ASSESSMENT_MODE", "postgres")
     monkeypatch.setenv("ASSESSMENT_WORKER_PROCESS", "true")
+    monkeypatch.setenv("SYNC_CHUNK_TARGET_ROWS", "8")  # 2 rows a day, so reports cover 4 days once the density is known
     settings.cache_clear()
     storage, azure = MemoryStorage(), FakeAzure()
 
@@ -168,7 +169,10 @@ def test_first_load_from_azure_apis_with_visible_status_resume_failures_and_dash
             run = status["run"]
             assert run["status"] == "building" and run["phase"] == "building"
             assert run["days"]["done"] == run["days"]["total"] == 10 and run["days"]["failed"] == 0
-            assert run["rows"] == 20 and run["bytes"] > 0 and run["apiCalls"] > 30
+            assert run["rows"] == 20 and run["bytes"] > 0
+            # a small first report measures the density, then reports grow to 4 days instead of one call per day
+            assert azure.range_requests == [(date(2026, 3, 9), date(2026, 3, 10)), (date(2026, 3, 5), date(2026, 3, 8)),
+                                            (date(2026, 3, 1), date(2026, 3, 4))]
             assert run["reconciledDays"] == 10 and run["mismatchedDays"] == 0
             assert run["capabilities"]["authentication"]["status"] == "ok"
             assert run["capabilities"]["costQuery"]["status"] == "ok"
@@ -206,13 +210,12 @@ def test_first_load_from_azure_apis_with_visible_status_resume_failures_and_dash
                 "UPDATE assessments.sync_days SET fetched_at='2026-03-11T00:00:00+00' WHERE charge_date='2026-03-10' AND workspace_id=$1",
                 UUID(session["userId"]))
             azure.scales[date(2026, 3, 10)] = 2.0
-            requests_before = dict(azure.report_requests)
+            azure.range_requests.clear()
             monkeypatch.setattr(api_sync, "utc_today", lambda: TODAY + timedelta(days=1))
             refresh = await first.post("/api/admin/sync", headers=headers, json={"historyDays": 10})
             assert refresh.json()["run"]["window"] == {"start": "2026-03-02", "end": "2026-03-11", "days": 10}
             assert await work(session) == "sync"
-            refreshed = {day for day, count in azure.report_requests.items() if count > requests_before.get(day, 0)}
-            assert refreshed == {date(2026, 3, 10), date(2026, 3, 11)}
+            assert azure.range_requests == [(date(2026, 3, 10), date(2026, 3, 11))]
             run = (await sync_status(first))["run"]
             assert run["days"]["done"] == 10 and run["reconciledDays"] == 10 and run["mismatchedDays"] == 0
             assert await work(session) == "assessment"
@@ -230,7 +233,7 @@ def test_first_load_from_azure_apis_with_visible_status_resume_failures_and_dash
             # ---- resume: failed days are retried, finished days are not requested again
             third, third_session, third_headers = await workspace_client()
             await connect(third, third_session, third_headers)
-            azure.report_requests.clear()
+            azure.range_requests.clear()
             azure.fail_days = {date(2026, 3, 3), date(2026, 3, 4)}
             assert (await third.post("/api/admin/sync", headers=third_headers, json={"historyDays": 10})).status_code == 202
             await work(third_session)
@@ -239,14 +242,21 @@ def test_first_load_from_azure_apis_with_visible_status_resume_failures_and_dash
             assert "2 of 10 days" in run["error"]["message"] and "Resume" in run["error"]["message"]
             assert run["days"]["done"] == 8 and run["days"]["failed"] == 2
             assert {item["date"] for item in run["failedDays"]} == {"2026-03-03", "2026-03-04"}
-            assert azure.report_requests[date(2026, 3, 3)] == 3 and azure.report_requests[date(2026, 3, 9)] == 1
+            # a failing report is split until the bad days are isolated; healthy days are loaded by the smaller reports
+            requested = azure.range_requests
+            assert requested.count((date(2026, 3, 1), date(2026, 3, 4))) == 3
+            assert requested.count((date(2026, 3, 3), date(2026, 3, 4))) == 3
+            assert requested.count((date(2026, 3, 3), date(2026, 3, 3))) == 3
+            assert requested.count((date(2026, 3, 4), date(2026, 3, 4))) == 3
+            assert requested.count((date(2026, 3, 1), date(2026, 3, 2))) == 1 and (date(2026, 3, 9), date(2026, 3, 10)) in requested
             azure.fail_days = set()
+            azure.range_requests.clear()
             azure.throttle_first = {date(2026, 3, 3)}
             await third.post("/api/admin/sync", headers=third_headers, json={"historyDays": 10})
             await work(third_session)
             run = (await sync_status(third))["run"]
             assert run["status"] == "building" and run["days"]["done"] == 10 and run["throttled"] == 1
-            assert azure.report_requests[date(2026, 3, 9)] == 1 and azure.report_requests[date(2026, 3, 3)] == 5
+            assert azure.range_requests == [(date(2026, 3, 3), date(2026, 3, 4))] * 2  # throttled once, then served
             await work(third_session)
             assert (await sync_status(third))["run"]["status"] == "succeeded"
 

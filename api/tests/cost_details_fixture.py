@@ -56,6 +56,7 @@ class FakeAzure:
 
     def __init__(self):
         self.report_requests: dict[date, int] = {}
+        self.range_requests: list[tuple[date, date]] = []
         self.fail_days: set[date] = set()
         self.empty_days: set[date] = set()
         self.throttle_first: set[date] = set()
@@ -69,32 +70,45 @@ class FakeAzure:
     def client(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(transport=httpx.MockTransport(self.handle))
 
+    @staticmethod
+    def _days(first: date, last: date) -> list[date]:
+        return [first + timedelta(days=offset) for offset in range((last - first).days + 1)]
+
+    def _range_csv(self, first: date, last: date) -> bytes:
+        rows = []
+        for day in reversed(self._days(first, last)):  # newest first, like an unordered export
+            if day not in self.empty_days:
+                rows.extend(day_rows(day, scale=self.scales.get(day, 1.0)))
+        return csv_bytes(rows)
+
     def handle(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
         if path.endswith("/generateCostDetailsReport"):
             if self.forbid_reports:
                 return httpx.Response(403, json={"error": {"code": "AuthorizationFailed", "message": "no cost access"}})
             body = json.loads(request.content)
-            day = date.fromisoformat(body["timePeriod"]["start"])
-            self.report_requests[day] = self.report_requests.get(day, 0) + 1
-            if day in self.throttle_first:
-                self.throttle_first.discard(day)
+            first, last = date.fromisoformat(body["timePeriod"]["start"]), date.fromisoformat(body["timePeriod"]["end"])
+            self.report_requests[first] = self.report_requests.get(first, 0) + 1
+            self.range_requests.append((first, last))
+            if first in self.throttle_first:
+                self.throttle_first.discard(first)
                 return httpx.Response(429, headers={"Retry-After": "7"})
-            location = f"https://management.azure.com/subscriptions/{SUB}/providers/Microsoft.CostManagement/costDetailsOperationResults/{day}?api-version=2025-03-01&sig=secret"
+            location = f"https://management.azure.com/subscriptions/{SUB}/providers/Microsoft.CostManagement/costDetailsOperationResults/{first}_{last}?api-version=2025-03-01&sig=secret"
             return httpx.Response(202, headers={"Location": location, "Retry-After": "20"})
         if "/costDetailsOperationResults/" in path:
             self.polls += 1
-            day = date.fromisoformat(path.rsplit("/", 1)[1])
-            if day in self.fail_days:
+            first, last = (date.fromisoformat(part) for part in path.rsplit("/", 1)[1].split("_"))
+            span = self._days(first, last)
+            if any(day in self.fail_days for day in span):
                 return httpx.Response(200, json={"status": "Failed"})
-            if day in self.empty_days:
+            if all(day in self.empty_days for day in span):
                 return httpx.Response(200, json={"status": "NoDataFound"})
-            size = len(csv_bytes(day_rows(day, scale=self.scales.get(day, 1.0))))
+            size = len(self._range_csv(first, last))
             return httpx.Response(200, json={"status": "Completed", "manifest": {"blobCount": 1, "byteCount": size, "blobs": [{
-                "blobLink": f"https://ccmreportstorageeastus2.blob.core.windows.net/reports/{day}.csv?sig=secret", "byteCount": size}]}})
+                "blobLink": f"https://ccmreportstorageeastus2.blob.core.windows.net/reports/{first}_{last}.csv?sig=secret", "byteCount": size}]}})
         if request.url.host.endswith(".blob.core.windows.net"):
-            day = date.fromisoformat(path.rsplit("/", 1)[1].removesuffix(".csv"))
-            return httpx.Response(200, content=csv_bytes(day_rows(day, scale=self.scales.get(day, 1.0))))
+            first, last = (date.fromisoformat(part) for part in path.rsplit("/", 1)[1].removesuffix(".csv").split("_"))
+            return httpx.Response(200, content=self._range_csv(first, last))
         if path.endswith("/providers/Microsoft.CostManagement/query"):
             if self.forbid_query:
                 return httpx.Response(403, json={"error": {"code": "AuthorizationFailed", "message": "no query access"}})

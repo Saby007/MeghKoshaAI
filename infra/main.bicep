@@ -31,6 +31,7 @@ type AssessmentLimits = {
   dbCommandSeconds: int?
   syncTimeoutSeconds: int?
   syncConcurrency: int?
+  syncChunkRows: int?
   syncProvisionalDays: int?
   syncAutoRefreshHours: int?
 }
@@ -271,7 +272,8 @@ var assessmentEnvironment = [
   { name: 'ASSESSMENT_HISTORY_ROWS', value: string(assessmentLimits.?historyRows ?? 20000000) }
   { name: 'ASSESSMENT_TIMEOUT_SECONDS', value: string(assessmentLimits.?timeoutSeconds ?? 14400) }
   { name: 'SYNC_TIMEOUT_SECONDS', value: string(assessmentLimits.?syncTimeoutSeconds ?? 28800) }
-  { name: 'SYNC_REPORT_CONCURRENCY', value: string(assessmentLimits.?syncConcurrency ?? 2) }
+  { name: 'SYNC_REPORT_CONCURRENCY', value: string(assessmentLimits.?syncConcurrency ?? 1) }
+  { name: 'SYNC_CHUNK_TARGET_ROWS', value: string(assessmentLimits.?syncChunkRows ?? 1000000) }
   { name: 'SYNC_PROVISIONAL_DAYS', value: string(assessmentLimits.?syncProvisionalDays ?? 3) }
   { name: 'SYNC_AUTO_REFRESH_HOURS', value: string(assessmentLimits.?syncAutoRefreshHours ?? 24) }
   { name: 'ASSESSMENT_LEASE_SECONDS', value: string(assessmentLimits.?leaseSeconds ?? 120) }
