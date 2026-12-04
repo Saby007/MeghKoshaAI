@@ -237,4 +237,66 @@ CREATE TABLE IF NOT EXISTS assessments.upload_chunks (
     PRIMARY KEY (file_id, byte_offset)
 );
 
+-- API-sourced cost data: day files cached in Blob, assembled into a dataset for the existing report build.
+ALTER TABLE assessments.uploads ADD COLUMN IF NOT EXISTS source text NOT NULL DEFAULT 'upload';
+ALTER TABLE assessments.upload_files ADD COLUMN IF NOT EXISTS blob_path text;
+
+CREATE TABLE IF NOT EXISTS assessments.sync_runs (
+    run_id uuid PRIMARY KEY,
+    workspace_id uuid NOT NULL REFERENCES assessments.workspaces ON DELETE CASCADE,
+    subscription_id text NOT NULL,
+    configuration_revision integer NOT NULL,
+    history_days integer NOT NULL,
+    window_start date NOT NULL,
+    window_end date NOT NULL,
+    automatic boolean NOT NULL DEFAULT false,
+    status text NOT NULL DEFAULT 'queued'
+        CHECK (status IN ('queued','running','building','succeeded','failed','cancelled')),
+    phase text NOT NULL DEFAULT 'queued',
+    days_total integer NOT NULL DEFAULT 0,
+    days_done integer NOT NULL DEFAULT 0,
+    days_failed integer NOT NULL DEFAULT 0,
+    rows_loaded bigint NOT NULL DEFAULT 0,
+    bytes_downloaded bigint NOT NULL DEFAULT 0,
+    api_calls integer NOT NULL DEFAULT 0,
+    throttled integer NOT NULL DEFAULT 0,
+    reconciled_days integer,
+    mismatched_days integer,
+    capabilities jsonb,
+    message text,
+    error_code text,
+    error_message text,
+    job_id uuid,
+    build_job_id uuid,
+    dataset_id uuid,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    started_at timestamptz,
+    completed_at timestamptz,
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS sync_runs_workspace ON assessments.sync_runs(workspace_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS assessments.sync_days (
+    workspace_id uuid NOT NULL REFERENCES assessments.workspaces ON DELETE CASCADE,
+    subscription_id text NOT NULL,
+    charge_date date NOT NULL,
+    state text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','running','done','empty','failed')),
+    blob_path text,
+    rows bigint NOT NULL DEFAULT 0,
+    effective_cost numeric,
+    billed_cost numeric,
+    currency text,
+    bytes bigint NOT NULL DEFAULT 0,
+    sha256 text,
+    attempts integer NOT NULL DEFAULT 0,
+    error text,
+    report_seconds real,
+    fetched_at timestamptz,
+    query_total numeric,
+    reconciled boolean,
+    run_id uuid,
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (workspace_id, subscription_id, charge_date)
+);
+
 REVOKE ALL ON ALL TABLES IN SCHEMA assessments FROM PUBLIC;

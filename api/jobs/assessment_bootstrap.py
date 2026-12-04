@@ -20,6 +20,7 @@ RUNTIME_GRANTS = (
     'GRANT INSERT,UPDATE ON assessments.control_state TO meghkosha_api;'
     'GRANT INSERT,UPDATE ON assessments.workspaces,assessments.workspace_connections,'
     'assessments.uploads,assessments.upload_files,assessments.upload_chunks TO meghkosha_api;'
+    'GRANT INSERT,UPDATE ON assessments.sync_runs TO meghkosha_api;'
     'GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA assessments TO meghkosha_worker;'
     'GRANT EXECUTE ON FUNCTION assessments.refresh_serving_statistics(boolean) TO meghkosha_worker;'
 )

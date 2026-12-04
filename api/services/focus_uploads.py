@@ -112,7 +112,8 @@ async def status(dataset_id: UUID) -> dict:
 
 async def catalog() -> list[dict]:
     rows = await (await assessment_store.pool()).fetch(
-        "SELECT dataset_id FROM assessments.uploads WHERE workspace_id=$1 ORDER BY created_at DESC LIMIT 20",
+        "SELECT dataset_id FROM assessments.uploads WHERE workspace_id=$1 AND source='upload' "
+        "ORDER BY created_at DESC LIMIT 20",
         UUID(workspace.namespace()),
     )
     return [await status(row["dataset_id"]) for row in rows]

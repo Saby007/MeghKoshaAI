@@ -36,6 +36,31 @@ export const saveConnection = (body: ConnectionInput) =>
     method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   });
 export const getUploads = (signal?: AbortSignal) => request<UploadStatus[]>('/uploads', { signal });
+
+export type SyncState = 'queued' | 'running' | 'building' | 'succeeded' | 'failed' | 'cancelled';
+export type SyncCapability = { status: string; detail?: string; name?: string; resources?: number };
+export type SyncRun = {
+  runId: string; status: SyncState; phase: string; label: string; progress: number; automatic: boolean;
+  createdAt: string; startedAt: string | null; completedAt: string | null; updatedAt: string;
+  window: { start: string; end: string; days: number }; dataThrough: string; provisionalDays: number;
+  days: { total: number; done: number; failed: number; empty: number; running: number; pending: number };
+  rows: number; bytes: number; apiCalls: number; throttled: number;
+  reconciledDays: number | null; mismatchedDays: number | null; etaSeconds: number | null;
+  capabilities: Record<string, SyncCapability> | null; message: string | null;
+  error: { code: string | null; message: string } | null;
+  recentDays: { date: string; state: string; rows: number; seconds: number | null; error: string | null }[];
+  failedDays: { date: string; error: string | null }[];
+};
+export type SyncStatus = {
+  configured: boolean; hasCredentials: boolean; subscriptionId: string | null;
+  historyDays: { default: number; min: number; max: number }; run: SyncRun | null;
+  dashboard: { ready: boolean; source: string | null; coverage: { startDate: string; endDate: string; rowCount: number } | null };
+};
+export const getSync = (signal?: AbortSignal) => request<SyncStatus>('/sync', { signal });
+export const startSync = (historyDays?: number) => request<SyncStatus>('/sync', {
+  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(historyDays ? { historyDays } : {}),
+});
+export const cancelSync = () => request<SyncStatus>('/sync/cancel', { method: 'POST' });
 export const getUpload = (id: string, signal?: AbortSignal) => request<UploadStatus>(`/uploads/${encodeURIComponent(id)}`, { signal });
 export const completeUpload = (id: string) => request<BackgroundAssessmentJob>(`/uploads/${encodeURIComponent(id)}/complete`, { method: 'POST' });
 export const retryUpload = (id: string) => request<BackgroundAssessmentJob>(`/uploads/${encodeURIComponent(id)}/retry`, { method: 'POST' });

@@ -40,6 +40,10 @@ async def run(job_id: UUID, token: UUID) -> None:
         try:
             payload = json.loads(job["task_payload"])
             async with target_connection.context(str(workspace_id), payload.get("configurationRevision")):
+                if job.get("task_kind", "assessment") == "sync":
+                    from services import api_sync
+                    await api_sync.run_job(job)
+                    return
                 if job.get("task_kind", "assessment") == "artifact":
                     from jobs.report_artifact import run as build_artifact
                     await build_artifact(job)
@@ -60,6 +64,9 @@ async def run(job_id: UUID, token: UUID) -> None:
                     snapshot, job, report_snapshots.snapshot_blob_name(snapshot),
                     history=evidence.history, coverage=evidence.coverage,
                 )
+                if evidence.source == "api":
+                    from services import api_sync
+                    await api_sync.prune_after_publish(UUID(payload["datasetId"]))
         finally:
             active_budget.reset(budget_token)
     except AssessmentLimitError as error:

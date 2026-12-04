@@ -246,8 +246,14 @@ async def save(body: ConnectionInput) -> Connection:
         revision = row["configuration_revision"]
         await connection.execute(
             "UPDATE assessments.jobs SET status='cancelled',phase='configuration_changed',completed_at=now() "
-            "WHERE tenant_id=$1 AND task_kind='assessment' AND status IN ('queued','running')",
+            "WHERE tenant_id=$1 AND task_kind IN ('assessment','sync') AND status IN ('queued','running')",
             workspace.namespace(),
+        )
+        await connection.execute(
+            "UPDATE assessments.sync_runs SET status='cancelled',phase='cancelled',completed_at=now(),updated_at=now(),"
+            "message='The service-principal configuration changed; start the load again.' "
+            "WHERE workspace_id=$1 AND status IN ('queued','running','building')",
+            UUID(workspace.namespace()),
         )
         await connection.execute(
             "INSERT INTO assessments.workspace_connections "

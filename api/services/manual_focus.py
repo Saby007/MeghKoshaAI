@@ -5,8 +5,8 @@ import calendar
 import hashlib
 import math
 from collections.abc import Iterator
-from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from dataclasses import dataclass, replace
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from uuid import UUID
 
@@ -14,6 +14,7 @@ from anomalies.models import DailyCostRecord
 from reports.models import CostDetailSummary
 from services import assessment_store, focus_cost_reader, focus_uploads, workspace
 from services.assessment_limits import active_budget, consume
+from services.assessment_settings import settings
 from services.focus_cost_reader import FocusCostData, FocusCostDataError
 from services.focus_history_reader import FocusHistoryData
 from services.history_records import ReplayableRecords
@@ -74,12 +75,17 @@ class Evidence:
     history: FocusHistoryData
     details: CostDetailSummary
     coverage: dict
+    source: str = "upload"
+    anomaly_records: object | None = None
 
 
-def parse_files(files: dict[str, Path], subscription_id: str, generated_at: str) -> Evidence:
+def parse_files(
+    files: dict[str, Path], subscription_id: str, generated_at: str, *, provisional_days: int = 0,
+) -> Evidence:
     observed_days: set[str] = set()
     currencies: set[str] = set()
     names: dict[str, str] = {}
+    file_spans: dict[str, list] = {}
     count = 0
     for name, path in files.items():
         for row in focus_cost_reader._csv_reader(path, name):
@@ -108,6 +114,8 @@ def parse_files(files: dict[str, Path], subscription_id: str, generated_at: str)
                 except (ValueError, TypeError):
                     raise FocusCostDataError("A FOCUS charge interval has an invalid end date.") from None
             observed_days.add(record.date)
+            span = file_spans.setdefault(name, [record.date, record.date, 0])
+            span[0], span[1], span[2] = min(span[0], record.date), max(span[1], record.date), span[2] + 1
             currencies.add(row["BillingCurrency"])
             names[identifier] = record.subscription_name
             count += 1
@@ -144,7 +152,14 @@ def parse_files(files: dict[str, Path], subscription_id: str, generated_at: str)
         "rowCount": count, "currency": history.currency, "assessmentMonth": latest_month,
         "assessmentMonthPartial": partial, "fileCount": len(files),
     }
-    return Evidence(costs, history, details, coverage)
+    anomaly_records = None
+    if provisional_days:
+        cutoff = str(date.fromisoformat(days[-1]) - timedelta(days=provisional_days))
+        settled = {name: files[name] for name, (_, last, _) in file_spans.items() if last <= cutoff}
+        if settled and len(settled) != len(files):
+            anomaly_records = UploadedHistory(settled, sum(file_spans[name][2] for name in settled))
+        coverage["provisionalDays"] = provisional_days
+    return Evidence(costs, history, details, coverage, anomaly_records=anomaly_records)
 
 
 async def load(dataset_id: UUID, subscription_id: str) -> Evidence:
@@ -162,7 +177,7 @@ async def load(dataset_id: UUID, subscription_id: str) -> Evidence:
     async with focus_uploads.container() as storage:
         for item in files:
             path = budget.spool_directory / f"focus-{item['file_id']}.data"
-            blob = storage.get_blob_client(focus_uploads.blob_name(dataset_id, item["file_id"]))
+            blob = storage.get_blob_client(item["blob_path"] or focus_uploads.blob_name(dataset_id, item["file_id"]))
             digest = hashlib.sha256()
             size = 0
             downloader = await blob.download_blob(max_concurrency=1)
@@ -185,4 +200,8 @@ async def load(dataset_id: UUID, subscription_id: str) -> Evidence:
                 "UPDATE assessments.upload_files SET sha256=$2 WHERE file_id=$1", item["file_id"], value,
             )
             downloaded[f"{item['file_id']}-{item['name']}"] = path
-    return await asyncio.to_thread(parse_files, downloaded, subscription_id, upload["created_at"].isoformat())
+    source = upload["source"]
+    provisional = settings().sync_provisional_days if source == "api" else 0
+    evidence = await asyncio.to_thread(parse_files, downloaded, subscription_id, upload["created_at"].isoformat(),
+                                       provisional_days=provisional)
+    return replace(evidence, source=source)

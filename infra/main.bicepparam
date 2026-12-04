@@ -34,6 +34,7 @@ param allowNativeExportTrustedServices = bool(readEnvironmentVariable('APP_EXPOR
 param privateRegistry = bool(readEnvironmentVariable('APP_PRIVATE_REGISTRY', readEnvironmentVariable('APP_ASSESSMENT_MODE', 'postgres') == 'postgres' ? 'true' : 'false'))
 param registryBuildMode = readEnvironmentVariable('APP_REGISTRY_BUILD_MODE', readEnvironmentVariable('APP_ASSESSMENT_MODE', 'postgres') == 'postgres' ? 'private-runner' : 'managed-pool')
 param enablePrivateBuilder = bool(readEnvironmentVariable('APP_ENABLE_PRIVATE_BUILDER', 'false'))
+param enableNatEgress = bool(readEnvironmentVariable('APP_ENABLE_NAT_EGRESS', 'false'))
 param privateBuilderVmSize = readEnvironmentVariable('APP_PRIVATE_BUILDER_VM_SIZE', 'Standard_D2s_v5')
 param privateBuilderSshPublicKey = readEnvironmentVariable('APP_PRIVATE_BUILDER_SSH_PUBLIC_KEY', '')
 param privateBuilderImageVersion = readEnvironmentVariable('APP_PRIVATE_BUILDER_IMAGE_VERSION', '')

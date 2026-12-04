@@ -105,14 +105,18 @@ async def build(dataset_id: UUID, subscription_ids: list[str], stale_days: int) 
                 if errors else "Azure evidence was read with the configured service principal. Inventory and metrics have their own collection times and retention."
             )
 
+    api_source = evidence.source == "api"
+    provisional = int(evidence.coverage.get("provisionalDays", 0))
     report = build_full_report(
         subscription_ids, names, costs.effective_cost_by_subscription, graph_rows,
         costs.effective_cost_by_resource_id, costs.service_family_spend, advisors, untagged,
         service_spend=costs.provider_spend, network_metric_coverage=network_coverage,
         report_metadata=ReportMetadata(
             period=costs.period, periodStart=costs.period_start, periodEnd=costs.period_end,
-            costBasis="Uploaded FOCUS EffectiveCost", currency=costs.currency, generatedAt=costs.generated_at,
-            source="Manual FOCUS upload", staleDays=stale_days, protectedTagKeys=list(_PROTECTED_TAG_KEYS),
+            costBasis="Azure Cost Details (amortized EffectiveCost)" if api_source else "Uploaded FOCUS EffectiveCost",
+            currency=costs.currency, generatedAt=costs.generated_at,
+            source="Azure Cost Management API" if api_source else "Manual FOCUS upload",
+            staleDays=stale_days, protectedTagKeys=list(_PROTECTED_TAG_KEYS),
             enrichmentStatus=enrichment, enrichmentMessage=message, uploadStart=history.history_start,
             uploadEnd=history.history_end, assessmentMonthPartial=evidence.coverage["assessmentMonthPartial"],
             datasetId=str(dataset_id),
@@ -120,24 +124,39 @@ async def build(dataset_id: UUID, subscription_ids: list[str], stale_days: int) 
         ),
         completeness=DataCompleteness(
             requestedSubscriptions=1, availableSubscriptions=1, complete=True,
-            status="Uploaded FOCUS evidence; export completeness is not independently attested",
+            status=(f"Azure Cost Details API; the last {provisional} days are provisional until Azure finalizes them"
+                    if api_source else "Uploaded FOCUS evidence; export completeness is not independently attested"),
         ),
         focus_cost_data=costs, focus_history=history, advisor_score_rows=advisor_score,
         storage_accounts=storage_accounts, storage_metrics=storage_metrics,
         ai_usage_data=ai_usage, policy_compliance_rows=policy,
         include_all_resource_costs=True, cost_details_override=evidence.details, defer_tag_history=True,
     )
-    report.spend_history.status_message = (
-        f"Uploaded charges across {len(history.periods)} month(s). "
-        "Months may be partial; upload a replacement report to change coverage."
-    )
-    report.daily_cost_trend.status_message = "Uploaded daily FOCUS charges; missing dates are not verified zero-cost days."
+    if api_source:
+        report.spend_history.status_message = (
+            f"Cost Details API charges across {len(history.periods)} month(s), through {history.history_end}. "
+            f"The most recent {provisional} days are provisional and may change."
+        )
+        report.daily_cost_trend.status_message = (
+            "Daily charges from the Azure Cost Details API; the latest days are provisional and missing dates are not verified zero-cost days."
+        )
+    else:
+        report.spend_history.status_message = (
+            f"Uploaded charges across {len(history.periods)} month(s). "
+            "Months may be partial; upload a replacement report to change coverage."
+        )
+        report.daily_cost_trend.status_message = "Uploaded daily FOCUS charges; missing dates are not verified zero-cost days."
     contiguous = (date.fromisoformat(history.history_end) - date.fromisoformat(history.history_start)).days + 1 == history.complete_days
     if contiguous:
-        report._anomaly_evidence = await asyncio.to_thread(detect_anomalies, history.records, history.currency)
+        report._anomaly_evidence = await asyncio.to_thread(
+            detect_anomalies, evidence.anomaly_records or history.records, history.currency,
+        )
     else:
         report.daily_cost_trend.status = "partial"
-        report.daily_cost_trend.status_message = "The uploaded report has unobserved dates. Missing days are not verified zero-cost days."
+        report.daily_cost_trend.status_message = (
+            "The cost data has unobserved dates. Missing days are not verified zero-cost days." if api_source
+            else "The uploaded report has unobserved dates. Missing days are not verified zero-cost days."
+        )
         report.tag_daily_cost_trend.status = "partial"
         report.tag_daily_cost_trend.status_message = report.daily_cost_trend.status_message
     return report, evidence

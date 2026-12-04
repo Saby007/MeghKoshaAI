@@ -4,6 +4,7 @@ import {
   completeUpload, discardUpload, getConnection, getUpload, getUploads, matchingFiles,
   retryUpload, saveConnection, uploadFiles, type TargetConnection, type UploadStatus,
 } from '../manualApi';
+import CostLoad from './CostLoad';
 
 const message = (failure: unknown) => failure instanceof Error ? failure.message : 'The workspace request failed.';
 
@@ -38,7 +39,7 @@ export default function ManualAdmin({ onConfigurationChanged, onReady }: {
       if (controller.signal.aborted) return;
       setConnection(configuration.connection);
       setSubscription(configuration.connection?.subscriptionId ?? '');
-      setEnabled(configuration.connection?.hasCredentials ?? false);
+      setEnabled(configuration.connection ? configuration.connection.hasCredentials : true);
       setTenant(configuration.connection?.tenantId ?? '');
       setClient(configuration.connection?.clientId ?? '');
       setUploads(history);
@@ -90,7 +91,7 @@ export default function ManualAdmin({ onConfigurationChanged, onReady }: {
         const job = await retryUpload(previous.datasetId);
         setActive({ ...previous, status: 'queued', job });
         setNotice('Configuration saved. Rebuilding the uploaded report with the new enrichment setting.');
-      } else setNotice('Target saved. Upload a FOCUS report to create the dashboard.');
+      } else setNotice('Target saved. Load cost data from Azure in section 2, or upload a FOCUS report.');
     } catch (failure) { setError(message(failure)); }
     finally { setSaving(false); }
   }
@@ -122,20 +123,20 @@ export default function ManualAdmin({ onConfigurationChanged, onReady }: {
   }
 
   return <section className="manual-admin" aria-labelledby="admin-heading">
-    <h1 id="admin-heading">Admin: upload-specific workspace</h1>
-    <p>No account or login is required. This browser has one target subscription and one active report. Other visitors have separate workspaces.</p>
-    <p className="manual-notice">Keep this browser's workspace cookie to reopen your report. Clearing it or workspace expiry requires a new upload. Do not share browser cookies.</p>
+    <h1 id="admin-heading">Admin: target subscription and data load</h1>
+    <p>No account or login is required. This browser has one target subscription and one active dashboard dataset. Other visitors have separate workspaces.</p>
+    <p className="manual-notice">Keep this browser's workspace cookie to reopen your dashboard. Clearing it or workspace expiry requires entering the configuration again. Do not share browser cookies.</p>
     {loading && <p role="status"><LoaderCircle className="spin" size={16} /> Loading workspace settings...</p>}
     {error && <p className="manual-error" role="alert">{error}</p>}
     {notice && <p role="status">{notice}</p>}
     <form className="manual-card" onSubmit={(event) => void save(event)}>
-      <h2>1. Target subscription</h2>
+      <h2>1. Target subscription and Reader service principal</h2>
       <label htmlFor="target-subscription">Subscription ID<input id="target-subscription" required value={subscription} disabled={saving || uploading}
         onChange={(event) => setSubscription(event.target.value)} placeholder="Subscription UUID" autoComplete="off" /></label>
-      <label className="manual-checkbox"><input type="checkbox" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} disabled={saving || uploading} /> Add optional read-only service-principal credentials</label>
-      <p>FOCUS files alone populate financial views. Add a manually provisioned service principal with <strong>Reader only</strong> to populate Azure inventory, Advisor and metric evidence. This application does not grant roles or change Azure resources.</p>
+      <label className="manual-checkbox"><input type="checkbox" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} disabled={saving || uploading} /> Use a read-only service principal (required to load cost data from Azure)</label>
+      <p>Create the service principal yourself and give it the built-in <strong>Reader</strong> role on the target subscription. Cost visibility must also be enabled for subscription users in your billing agreement. This application does not grant roles, create exports or change Azure resources.</p>
       {enabled && <fieldset disabled={saving || uploading}>
-        <legend>Optional Azure enrichment</legend>
+        <legend>Service principal</legend>
         <label htmlFor="target-client">Application (client) ID<input id="target-client" required value={client} onChange={(event) => setClient(event.target.value)} autoComplete="off" /></label>
         <label htmlFor="target-secret">Client secret<input id="target-secret" type="password" value={secret} onChange={(event) => setSecret(event.target.value)}
           autoComplete="new-password" placeholder={connection?.hasCredentials ? 'Leave unchanged, or enter a replacement' : 'Secret value, not secret ID'} /></label>
@@ -143,11 +144,14 @@ export default function ManualAdmin({ onConfigurationChanged, onReady }: {
           autoComplete="off" placeholder="Detected from the subscription when blank" /></label>
         <p>The service principal signs in with these credentials and reads the subscription with its Reader role. Secrets are stored in the private server-side Key Vault and are never returned to the browser.</p>
       </fieldset>}
-      <button type="submit" className="dark-button" disabled={saving || uploading || loading}>{saving ? 'Validating / saving...' : 'Save target and optional credentials'}</button>
-      {connection && <p>Current mode: <strong>{connection.hasCredentials ? 'FOCUS + Reader service principal' : 'FOCUS only; live Azure sections unavailable'}</strong></p>}
+      <button type="submit" className="dark-button" disabled={saving || uploading || loading}>{saving ? 'Validating / saving...' : 'Save target and credentials'}</button>
+      {connection && <p>Current mode: <strong>{connection.hasCredentials ? 'Azure API access with the Reader service principal' : 'No service principal; only an uploaded FOCUS report can populate the dashboard'}</strong></p>}
     </form>
-    <section className="manual-card" aria-labelledby="upload-heading">
-      <h2 id="upload-heading">2. Upload / replace FOCUS report</h2>
+    <CostLoad connection={connection} onReady={() => ready.current()} />
+    <details className="manual-card">
+      <summary><strong>Alternative: upload a FOCUS report instead</strong></summary>
+    <section aria-labelledby="upload-heading">
+      <h2 id="upload-heading">Upload / replace FOCUS report</h2>
       <p>Select FOCUS 1.2 CSV or gzip CSV files (Cost Management export dataset version 1.2-preview) for any duration. Include all report partitions and all history you want to retain in this replacement. Reports are not appended to the previous upload.</p>
       <label htmlFor="focus-files">FOCUS files<input id="focus-files" type="file" accept=".csv,.csv.gz,.gz" multiple disabled={!connection || uploading || saving}
         onChange={(event) => setFiles(Array.from(event.target.files ?? []))} /></label>
@@ -157,7 +161,7 @@ export default function ManualAdmin({ onConfigurationChanged, onReady }: {
       {uploading && <div role="status"><progress max={Math.max(1, bytes.total)} value={bytes.done} aria-label="FOCUS upload progress" /> {Math.round(bytes.done / Math.max(1, bytes.total) * 100)}%</div>}
       {active?.job && <p role="status">Processing: {active.job.status} / {active.job.phase}. {active.job.error}</p>}
     </section>
-    <section className="manual-card" aria-labelledby="upload-history-heading">
+    <section aria-labelledby="upload-history-heading">
       <h2 id="upload-history-heading">Workspace uploads</h2>
       <button type="button" className="ghost-button" disabled={uploading} onClick={() => { setError(null); setVersion((value) => value + 1); }}><RefreshCw size={15} /> Refresh upload status</button>
       {!uploads.length && <p>No FOCUS report has been uploaded in this browser workspace.</p>}
@@ -174,5 +178,6 @@ export default function ManualAdmin({ onConfigurationChanged, onReady }: {
             || item.subscriptionId !== connection?.subscriptionId} onClick={() => void retry(item)}>Rebuild from this report</button>}
       </article>)}
     </section>
+    </details>
   </section>;
 }

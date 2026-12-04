@@ -3,8 +3,9 @@
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query, Request
+from pydantic import BaseModel, Field
 
-from services import focus_uploads, target_connection
+from services import api_sync, focus_uploads, target_connection
 
 router = APIRouter(prefix="/api/admin")
 
@@ -23,6 +24,25 @@ async def save_configuration(body: target_connection.ConnectionInput):
 @router.get("/uploads")
 async def list_uploads():
     return await focus_uploads.catalog()
+
+
+class SyncInput(BaseModel):
+    history_days: int | None = Field(default=None, alias="historyDays")
+
+
+@router.get("/sync")
+async def get_sync():
+    return await api_sync.status()
+
+
+@router.post("/sync", status_code=202)
+async def start_sync(body: SyncInput | None = None):
+    return await api_sync.start(body.history_days if body else None)
+
+
+@router.post("/sync/cancel")
+async def cancel_sync():
+    return await api_sync.cancel()
 
 
 @router.post("/uploads", status_code=201)

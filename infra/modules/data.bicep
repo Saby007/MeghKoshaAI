@@ -147,6 +147,17 @@ resource workerUploadReader 'Microsoft.Authorization/roleAssignments@2022-04-01'
   }
 }
 
+// The worker stores each loaded cost day under sync/ in the same private container.
+resource workerUploadWriter 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(containers[0].id, processorIdentity.id, 'focus-upload-day-writer')
+  scope: containers[0]
+  properties: {
+    principalId: processorIdentity.properties.principalId
+    principalType: 'ServicePrincipal'
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'ba92f5b4-2d11-453d-a403-e96b0029c9fe')
+  }
+}
+
 resource processorWriters 'Microsoft.Authorization/roleAssignments@2022-04-01' = [for containerIndex in range(1, 2): {
   name: guid(containers[containerIndex].id, processorIdentity.id, 'processor-writer')
   scope: containers[containerIndex]

@@ -3,11 +3,11 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import ManualAdmin from './ManualAdmin';
-import { getConnection, getUploads, saveConnection } from '../manualApi';
+import { getConnection, getSync, getUploads, saveConnection } from '../manualApi';
 
 vi.mock('../manualApi', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../manualApi')>()),
-  getConnection: vi.fn(), getUploads: vi.fn(), saveConnection: vi.fn(),
+  getConnection: vi.fn(), getUploads: vi.fn(), saveConnection: vi.fn(), getSync: vi.fn(),
 }));
 
 const SUB = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
@@ -27,6 +27,10 @@ beforeEach(async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   vi.mocked(getConnection).mockResolvedValue({ connection: null });
   vi.mocked(getUploads).mockResolvedValue([]);
+  vi.mocked(getSync).mockResolvedValue({
+    configured: false, hasCredentials: false, subscriptionId: null, historyDays: { default: 90, min: 7, max: 395 },
+    run: null, dashboard: { ready: false, source: null, coverage: null },
+  });
   vi.mocked(saveConnection).mockResolvedValue({
     connection: { revision: 1, subscriptionId: SUB, subscriptionName: 'Target', tenantId: TENANT, clientId: CLIENT, hasCredentials: true },
   });
@@ -34,7 +38,6 @@ beforeEach(async () => {
   await act(async () => root.render(<ManualAdmin onConfigurationChanged={() => undefined} onReady={() => undefined} />));
   await act(async () => {
     type('#target-subscription', SUB);
-    container.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click();
   });
 });
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); });

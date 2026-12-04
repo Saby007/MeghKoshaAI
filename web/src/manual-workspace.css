@@ -14,6 +14,27 @@
 .manual-scope { display: flex; align-items: center; flex-wrap: wrap; gap: 16px; padding: 16px 24px; }
 .manual-scope > div:first-child { margin-right: auto; display: grid; gap: 6px; overflow-wrap: anywhere; }
 .manual-workspace progress { width: min(100%, 400px); }
+.sync-card progress { width: 100%; height: 14px; margin: 8px 0 16px; }
+.sync-history { display: grid; gap: 6px; margin: 0 !important; }
+.sync-history select { padding: 9px; min-width: 160px; }
+.sync-headline { font-size: 1.1rem; margin: 0 0 4px; }
+.sync-status { margin-top: 8px; padding-top: 12px; border-top: 1px solid var(--border, #64748b); }
+.sync-steps { list-style: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; padding: 0; margin: 0 0 16px; }
+.sync-steps li { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border: 1px solid var(--border, #64748b); border-radius: 8px; }
+.sync-steps li[data-state="done"] { border-color: #3a9a5b; }
+.sync-steps li[data-state="active"] { border-color: #649ad6; font-weight: 600; }
+.sync-steps li[data-state="failed"], .sync-steps li[data-state="stopped"] { border-color: #ef7c7c; }
+.sync-steps li[data-state="pending"] { opacity: 0.65; }
+.sync-capabilities { list-style: none; padding: 0; margin: 0 0 16px; display: grid; gap: 4px; }
+.sync-capabilities li[data-status="ok"] svg { color: #3a9a5b; }
+.sync-capabilities li:not([data-status="ok"]) svg { color: #ef7c7c; }
+.sync-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px 24px; margin: 0 0 16px; }
+.sync-metrics dt { font-size: 0.8rem; opacity: 0.75; }
+.sync-metrics dd { margin: 2px 0 0; font-weight: 600; overflow-wrap: anywhere; }
+.sync-days { border-collapse: collapse; margin-top: 8px; }
+.sync-days th, .sync-days td { padding: 4px 14px 4px 0; text-align: left; }
+.sync-note { font-size: 0.9rem; opacity: 0.85; }
+details.manual-card > summary { cursor: pointer; }
 @media (max-width: 600px) {
   .manual-admin, .manual-card { padding: 16px; }
   .manual-workspace .account-name { display: none; }

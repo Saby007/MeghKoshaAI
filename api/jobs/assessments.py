@@ -28,12 +28,13 @@ async def _supervise_in_workspace(job: asyncpg.Record, directory: str) -> None:
         env={**os.environ, "ASSESSMENT_WORKER_PROCESS": "true", "ASSESSMENT_WORKSPACE": directory},
     )
     started = time.monotonic()
+    limit = settings().sync_timeout_seconds if job.get("task_kind") == "sync" else settings().timeout_seconds
     try:
         while process.returncode is None:
             try:
                 await asyncio.wait_for(process.wait(), timeout=settings().lease_seconds / 3)
             except TimeoutError:
-                if time.monotonic() - started > settings().timeout_seconds:
+                if time.monotonic() - started > limit:
                     await assessment_store.fail(
                         job_id, token, "Assessment execution time limit exceeded. Narrow the scope before retrying.",
                         retryable=False, code="execution_limit",
@@ -60,9 +61,16 @@ async def _supervise_in_workspace(job: asyncpg.Record, directory: str) -> None:
 async def run() -> None:
     if not scalable_mode():
         raise RuntimeError("The assessment worker requires ASSESSMENT_MODE=postgres")
+    next_refresh = 0.0
     try:
         while True:
             try:
+                if time.monotonic() >= next_refresh:
+                    next_refresh = time.monotonic() + 600
+                    from services import api_sync
+                    started = await api_sync.enqueue_due_refreshes()
+                    if started:
+                        logger.info("Started %s daily cost refresh run(s)", started)
                 job = await assessment_store.claim()
                 if job:
                     await supervise(job)

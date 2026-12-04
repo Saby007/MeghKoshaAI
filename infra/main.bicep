@@ -29,6 +29,10 @@ type AssessmentLimits = {
   detailRows: int?
   detailPoints: int?
   dbCommandSeconds: int?
+  syncTimeoutSeconds: int?
+  syncConcurrency: int?
+  syncProvisionalDays: int?
+  syncAutoRefreshHours: int?
 }
 
 @minLength(1)
@@ -102,6 +106,8 @@ param privateRegistry bool = false
 param registryBuildMode string = assessmentMode == 'postgres' ? 'private-runner' : 'managed-pool'
 @description('Optional operator-controlled private Docker VM with NAT egress. Adds VM/disk/NAT cost; no public VM IP or inbound access.')
 param enablePrivateBuilder bool = false
+@description('Send all outbound traffic from the Container Apps subnet through a NAT gateway with one static public IP, so the customer can allow that address in a Conditional Access policy for the Reader service principal. Adds a NAT gateway and a public IP.')
+param enableNatEgress bool = false
 param privateBuilderVmSize string = 'Standard_D2s_v5'
 param privateBuilderSshPublicKey string = ''
 param privateBuilderImageVersion string = ''
@@ -178,6 +184,7 @@ module core './modules/core.bicep' = {
     privateRegistry: privateRegistryEnabled
     registryBuildMode: registryBuildMode
     enablePrivateBuilder: enablePrivateBuilder
+    enableNatEgress: enableNatEgress
   }
 }
 
@@ -258,11 +265,15 @@ var assessmentEnvironment = [
   { name: 'ASSESSMENT_QUEUE_CAPACITY', value: string(assessmentQueueCapacity) }
   { name: 'ASSESSMENT_INPUT_BYTES', value: string(assessmentLimits.?inputBytes ?? 4294967296) }
   { name: 'ASSESSMENT_SPOOL_BYTES', value: string(assessmentLimits.?spoolBytes ?? (assessmentWorkerCpu == '1.0' ? 2147483648 : assessmentWorkerCpu == '2.0' ? 4294967296 : 6442450944)) }
-  { name: 'ASSESSMENT_EXPANDED_BYTES', value: string(assessmentLimits.?expandedBytes ?? 8589934592) }
+  { name: 'ASSESSMENT_EXPANDED_BYTES', value: string(assessmentLimits.?expandedBytes ?? 34359738368) }
   { name: 'ASSESSMENT_CSV_ROWS', value: string(assessmentLimits.?csvRows ?? 20000000) }
   { name: 'ASSESSMENT_INVENTORY_ROWS', value: string(assessmentLimits.?inventoryRows ?? 500000) }
   { name: 'ASSESSMENT_HISTORY_ROWS', value: string(assessmentLimits.?historyRows ?? 20000000) }
-  { name: 'ASSESSMENT_TIMEOUT_SECONDS', value: string(assessmentLimits.?timeoutSeconds ?? 3600) }
+  { name: 'ASSESSMENT_TIMEOUT_SECONDS', value: string(assessmentLimits.?timeoutSeconds ?? 14400) }
+  { name: 'SYNC_TIMEOUT_SECONDS', value: string(assessmentLimits.?syncTimeoutSeconds ?? 28800) }
+  { name: 'SYNC_REPORT_CONCURRENCY', value: string(assessmentLimits.?syncConcurrency ?? 2) }
+  { name: 'SYNC_PROVISIONAL_DAYS', value: string(assessmentLimits.?syncProvisionalDays ?? 3) }
+  { name: 'SYNC_AUTO_REFRESH_HOURS', value: string(assessmentLimits.?syncAutoRefreshHours ?? 24) }
   { name: 'ASSESSMENT_LEASE_SECONDS', value: string(assessmentLimits.?leaseSeconds ?? 120) }
   { name: 'ASSESSMENT_MAX_ATTEMPTS', value: string(assessmentLimits.?maxAttempts ?? 3) }
   { name: 'ASSESSMENT_PAGE_SIZE', value: string(assessmentLimits.?pageSize ?? 100) }
@@ -428,6 +439,7 @@ module assessmentWorker './modules/assessment-worker.bicep' = if (scalableEnable
 }
 
 output ASSESSMENT_MODE string = assessmentMode
+output EGRESS_PUBLIC_IP string = core.outputs.egressIp
 output WORKSPACE_VAULT_URL string = scalableEnabled ? workspaceVault!.outputs.url : ''
 output WORKSPACE_VAULT_NAME string = scalableEnabled ? workspaceVault!.outputs.name : ''
 output ASSESSMENT_DB_HOST string = scalableEnabled ? postgres!.outputs.host : ''

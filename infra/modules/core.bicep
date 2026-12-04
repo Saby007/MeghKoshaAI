@@ -22,6 +22,8 @@ param buildAgentTier string = 'S2'
 @minValue(1)
 @maxValue(10)
 param buildAgentCount int = 1
+@description('Route outbound traffic from the Container Apps subnet through a NAT gateway with a static public IP.')
+param enableNatEgress bool = false
 
 var baseSubnets = [
   {
@@ -34,6 +36,7 @@ var baseSubnets = [
           properties: { serviceName: 'Microsoft.App/environments' }
         }
       ]
+      ...(enableNatEgress ? { natGateway: { id: egressNat!.id } } : {})
     }
   }
   {
@@ -58,6 +61,22 @@ var buildAgentSubnets = [
     }
   }
 ]
+
+resource egressIp 'Microsoft.Network/publicIPAddresses@2024-05-01' = if (enableNatEgress) {
+  name: 'pip-egress-${resourceToken}'
+  location: location
+  tags: tags
+  sku: { name: 'Standard' }
+  properties: { publicIPAllocationMethod: 'Static' }
+}
+
+resource egressNat 'Microsoft.Network/natGateways@2024-05-01' = if (enableNatEgress) {
+  name: 'nat-egress-${resourceToken}'
+  location: location
+  tags: tags
+  sku: { name: 'Standard' }
+  properties: { idleTimeoutInMinutes: 10, publicIpAddresses: [{ id: egressIp!.id }] }
+}
 
 resource builderIp 'Microsoft.Network/publicIPAddresses@2024-05-01' = if (enablePrivateBuilder) {
   name: 'pip-builder-egress-${resourceToken}'
@@ -246,6 +265,7 @@ output registryServer string = registry.properties.loginServer
 output buildAgentPoolName string = privateRegistry && registryBuildMode == 'managed-pool' ? 'build-agents' : ''
 output buildAgentSubnetId string = privateRegistry ? resourceId('Microsoft.Network/virtualNetworks/subnets', network.name, 'build-agents') : ''
 output networkId string = network.id
+output egressIp string = enableNatEgress ? egressIp!.properties.ipAddress : ''
 output privateEndpointSubnetId string = resourceId('Microsoft.Network/virtualNetworks/subnets', network.name, 'private-endpoints')
 output workspaceId string = workspace.id
 output apiIdentity object = {
