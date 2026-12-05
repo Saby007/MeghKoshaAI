@@ -5,7 +5,7 @@
 > export or upload is needed (upload remains as a fallback). Admin shows the status
 > of the first load step by step, then the dashboard fills with the loaded data.
 > Start with [deploy and operate](docs/api-only-deployment.md); the reasoning, limits
-> and sizing are in [API-only feasibility and architecture](docs/api-only-feasibility.md).
+> and sizing are in [API-only feasibility and architecture](docs/api-only-feasibility.md). Current status and open blockers: [docs/api-only-status-and-blockers.md](docs/api-only-status-and-blockers.md).
 > The sections below still describe the manual FOCUS baseline this branch extends.
 
 Branch: `feature/manual-focus-service-principal`, based on the private PostgreSQL
