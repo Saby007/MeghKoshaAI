@@ -83,7 +83,7 @@ are estimates.
   needed.
 - The environment was updated in place from the manual-focus deployment, so that
   deployment is gone as well. Redeploy with `scripts\deploy-end-to-end.ps1` (about 25-30
-  minutes); the Key Vault and AI account were purged on deletion so names can be reused.
+  minutes); the AI account was purged, but Key Vault `kv-tbk7p7wycok6u` has purge protection and stays soft-deleted until its retention ends, so use a new environment name or wait.
 - The PostgreSQL server had been in the Stopped state when work resumed; it must be
   started before any deploy.
 
