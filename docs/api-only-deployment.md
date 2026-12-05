@@ -15,8 +15,13 @@ For the reasoning, limits and sizing behind the design, read
    secret goes to the private Key Vault; the browser never gets it back.
 2. **You start the first load.** A background worker signs in as the service
    principal, checks access, then requests the amortized **Cost Details** report
-   for each day (newest first), converts each day to the FOCUS 1.2 shape the
-   dashboard already reads, and caches it in private Blob Storage.
+   in adaptive date ranges (newest first), converts each day to the FOCUS 1.2
+   shape the dashboard already reads, and caches it in private Blob Storage.
+   A 2-day first report measures how many rows a day holds; later reports then
+   cover as many days as fit in about 1 million rows (1 to 31 days). Cost Details
+   throttles report requests per scope, so a few large reports are much faster than
+   one report per day. A report that fails is split into smaller ranges, down to a
+   single day, so one bad day cannot block the rest.
 3. **The dashboard builds from that data** with the existing report pipeline,
    including inventory, Advisor and recommendations read with the same service
    principal.
@@ -72,7 +77,7 @@ What this branch adds to the infrastructure:
 | --- | --- |
 | Worker identity can write to the private `focus-uploads` container | Caches each loaded day under `sync/` |
 | `ASSESSMENT_EXPANDED_BYTES` 32 GiB, `ASSESSMENT_TIMEOUT_SECONDS` 4 h | A 90-day load for a large subscription is millions of rows |
-| `SYNC_TIMEOUT_SECONDS` 8 h, `SYNC_REPORT_CONCURRENCY` 2, `SYNC_PROVISIONAL_DAYS` 3, `SYNC_AUTO_REFRESH_HOURS` 24 | Load limits and cadence; set them with `APP_ASSESSMENT_LIMITS` (`syncTimeoutSeconds`, `syncConcurrency`, `syncProvisionalDays`, `syncAutoRefreshHours`) |
+| `SYNC_TIMEOUT_SECONDS` 8 h, `SYNC_REPORT_CONCURRENCY` 1, `SYNC_CHUNK_TARGET_ROWS` 1,000,000, `SYNC_PROVISIONAL_DAYS` 3, `SYNC_AUTO_REFRESH_HOURS` 24 | Load limits and cadence; set them with `APP_ASSESSMENT_LIMITS` (`syncTimeoutSeconds`, `syncConcurrency`, `syncChunkRows`, `syncProvisionalDays`, `syncAutoRefreshHours`) |
 | Optional NAT gateway (`APP_ENABLE_NAT_EGRESS`, off by default) | Static egress IP for Conditional Access |
 
 `APP_WORKSPACE_TTL_DAYS` matters: the daily refresh runs only while the
@@ -132,5 +137,9 @@ days that did not load; days already loaded are not requested again.
   the Azure Monitor batch API is the next planned step.
 - Each browser has its own workspace and therefore its own load. A single shared
   target per deployment is not implemented.
-- Not load-tested at 30,000-40,000 resources. The design numbers are estimates;
-  measure with a real one-day report first.
+- Not load-tested at 30,000-40,000 resources. Report generation time grows with
+  rows; the chunk size shrinks automatically for dense days. On the one internal
+  subscription tested, many small one-day reports were throttled to 4-8 minutes
+  each, which is why reports are now requested in ranges. Throttled calls honour
+  the `Retry-After` header and keep waiting for up to 30 minutes before the load
+  stops with `cost_throttled`; **Resume** continues from the days already stored.

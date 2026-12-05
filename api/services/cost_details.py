@@ -73,33 +73,43 @@ def _checked_url(url: str, *, hosts: tuple[str, ...]) -> str:
 class CostDetailsClient:
     def __init__(
         self, token: Callable[[], Awaitable[str]], http: httpx.AsyncClient, stats: CallStats | None = None, *,
-        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep, poll_timeout: float = 1800.0,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep, poll_timeout: float = 1800.0, throttle_budget: float = 1800.0,
     ):
         self._token, self._http, self.stats = token, http, stats or CallStats()
-        self._sleep, self._poll_timeout = sleep, poll_timeout
+        self._sleep, self._poll_timeout, self._throttle_budget = sleep, poll_timeout, throttle_budget
 
     async def _send(self, method: str, url: str, *, authorized: bool = True, attempts: int = 6, **kwargs) -> httpx.Response:
-        backoff = 2.0
-        for attempt in range(1, attempts + 1):
+        """Retry transient failures; throttling (429) is waited out against a time budget rather than an attempt count."""
+        backoff, failures, throttled_for = 2.0, 0, 0.0
+        while True:
             headers = {"Authorization": f"Bearer {await self._token()}"} if authorized else {}
             self.stats.calls += 1
             try:
                 response = await self._http.request(method, url, headers=headers, **kwargs)
             except (httpx.TransportError, httpx.TimeoutException):
-                if attempt == attempts:
+                failures += 1
+                if failures >= attempts:
                     raise CostDetailsError("network", "Azure could not be reached. Check outbound access and retry.", retryable=True) from None
                 await self._sleep(backoff + random.uniform(0, 1))
                 backoff = min(backoff * 2, 60)
                 continue
-            if response.status_code == 429 or (response.status_code in _RETRY_STATUS and attempt < attempts):
-                self.stats.throttled += response.status_code == 429
-                if attempt == attempts:
+            if response.status_code == 429:
+                self.stats.throttled += 1
+                delay = _retry_after(response, max(backoff, 10.0)) + random.uniform(0, 1)
+                if throttled_for + delay > self._throttle_budget:
                     raise CostDetailsError("throttled", "Azure Cost Management is throttling requests; the load will resume.", retryable=True)
+                throttled_for += delay
+                await self._sleep(delay)
+                backoff = min(backoff * 2, 120)
+                continue
+            if response.status_code in _RETRY_STATUS:
+                failures += 1
+                if failures >= attempts:
+                    return response
                 await self._sleep(_retry_after(response, backoff) + random.uniform(0, 1))
                 backoff = min(backoff * 2, 60)
                 continue
             return response
-        raise CostDetailsError("network", "Azure did not answer.", retryable=True)
 
     @staticmethod
     def _raise_for(response: httpx.Response, what: str) -> None:

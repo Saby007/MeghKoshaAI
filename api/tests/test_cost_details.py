@@ -62,6 +62,27 @@ def test_throttling_is_retried_and_counted(tmp_path):
     assert stats.throttled == 1 and fake.report_requests[DAY] == 2
 
 
+def test_persistent_throttling_waits_for_retry_after_then_gives_up_within_the_budget(tmp_path):
+    fake = FakeAzure()
+    fake.handle = lambda request: httpx.Response(429, headers={"Retry-After": "200"})
+    waits = []
+
+    async def record(seconds):
+        waits.append(seconds)
+
+    async def run():
+        http = fake.client()
+        client = CostDetailsClient(token, http, sleep=record, throttle_budget=1000)
+        async with http:
+            with pytest.raises(CostDetailsError) as caught:
+                await client.fetch_day(SUB, DAY, tmp_path)
+        return client.stats, caught.value
+
+    stats, error = asyncio.run(run())
+    assert error.code == "throttled" and error.retryable
+    assert len(waits) == 4 and all(200 <= wait <= 201 for wait in waits) and stats.throttled == 5
+
+
 def test_no_data_found_returns_no_files(tmp_path):
     fake = FakeAzure()
     fake.empty_days.add(DAY)
